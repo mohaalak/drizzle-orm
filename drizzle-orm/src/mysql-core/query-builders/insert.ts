@@ -1,5 +1,4 @@
 import {
-	type ApplyDomainGroupWrites,
 	expandInsertColumnList,
 	flattenEmbeddedValues,
 	flattenSelectedFields,
@@ -9,6 +8,7 @@ import {
 	type NestEmbedded,
 	type NestModel,
 	type ValidateNestedInsertSelection,
+	type WithGroupColumnSchemas,
 } from '~/embed.ts';
 import { entityKind, is } from '~/entity.ts';
 import type { MySqlDialect } from '~/mysql-core/dialect.ts';
@@ -50,7 +50,7 @@ export type MySqlInsertValue<
 	TTable extends MySqlTable,
 	TColumnsList extends string[] | 'all' = 'all',
 	TModel extends Record<string, any> = InferInsertColumns<TTable>,
-> = ApplyDomainGroupWrites<
+> = WithGroupColumnSchemas<
 	TTable,
 	& (HasEmbeddedUnions<TTable['_']['columns']> extends true ? NestModel<
 			TColumnsList extends 'all' ? TTable['_']['columns']

@@ -1,5 +1,19 @@
 import { type Casing, getCasingFn } from '~/casing.ts';
-import { flattenEmbedBuilders, type NestEmbedded, nestEmbeddedColumns, type WithEmbedColumnSchemas } from '~/embed.ts';
+import { encodeWritesThroughColumnSchemas } from '~/column-schema-writes.ts';
+import type {
+	ColumnWithoutSchemaError,
+	MarkedColumnsWithoutSchema,
+	TableWithoutColumnSchemas,
+} from '~/column-schema.ts';
+import {
+	type EmbedColumnSchemas,
+	flattenEmbedBuilders,
+	type NestEmbedded,
+	nestEmbeddedColumns,
+	type NestModel,
+	type WithGroupColumnSchemas,
+	type WithGroupColumnSchemasMarker,
+} from '~/embed.ts';
 import { entityKind } from '~/entity.ts';
 import {
 	type InferTableColumnsModels,
@@ -68,6 +82,38 @@ export type MySqlTableWithColumns<T extends TableConfig> =
 	& NestEmbedded<T['columns']>
 	& InferTableColumnsModels<T['columns']>;
 
+/** A table that cannot be read or written, naming its columns without a Column Schema, when it has any. */
+type WithColumnSchemaCheck<TTable, T extends TableConfig> = [MarkedColumnsWithoutSchema<T['columns']>] extends [never]
+	? TTable
+	: TTable & TableWithoutColumnSchemas<ColumnWithoutSchemaError<MarkedColumnsWithoutSchema<T['columns']>, T['name']>>;
+
+/** The groups of a table with Column Schemas: its nested columns, and its groups' Column Schemas. */
+type MySqlTableShape<T extends TableConfig, TGroupSchemas> = NestEmbedded<T['columns']> & TGroupSchemas;
+
+/**
+ * What `mysqlTable()` builds from `TColumnsMap`: {@link MySqlTableWithColumns}, whose groups also carry the
+ * Column Schemas they were given, read and written as those schemas' domain values. It cannot be read or
+ * written while a column of it needs a Column Schema and has none.
+ */
+export type MySqlTableWithColumnSchemas<T extends TableConfig, TColumnsMap> = WithColumnSchemaCheck<
+	[keyof EmbedColumnSchemas<TColumnsMap>] extends [never] ? MySqlTableWithColumns<T>
+		:
+			& MySqlTable<T>
+			& MySqlTableShape<T, EmbedColumnSchemas<TColumnsMap>>
+			& WithGroupColumnSchemasMarker<EmbedColumnSchemas<TColumnsMap>>
+			& {
+				readonly $inferSelect: WithGroupColumnSchemas<
+					WithGroupColumnSchemasMarker<unknown> & MySqlTableShape<T, EmbedColumnSchemas<TColumnsMap>>,
+					NestModel<T['columns'], 'select'>
+				>;
+				readonly $inferInsert: WithGroupColumnSchemas<
+					WithGroupColumnSchemasMarker<unknown> & MySqlTableShape<T, EmbedColumnSchemas<TColumnsMap>>,
+					NestModel<T['columns'], 'insert', { override: false }>
+				>;
+			},
+	T
+>;
+
 export function mysqlTableWithSchema<
 	TTableName extends string,
 	TSchemaName extends string | undefined,
@@ -83,14 +129,14 @@ export function mysqlTableWithSchema<
 	schema: TSchemaName,
 	casing: Casing | undefined,
 	baseName = name,
-): WithEmbedColumnSchemas<
-	MySqlTableWithColumns<{
+): MySqlTableWithColumnSchemas<
+	{
 		name: TTableName;
 		schema: TSchemaName;
 		columns: MySqlBuildColumns<TTableName, TColumnsMap>;
 		dialect: 'mysql';
 		isAlias: false;
-	}>,
+	},
 	TColumnsMap
 > {
 	const casingFn = getCasingFn(casing);
@@ -124,6 +170,7 @@ export function mysqlTableWithSchema<
 
 	table[Table.Symbol.Columns] = builtColumns;
 	if (shape !== builtColumns) table[Table.Symbol.Shape] = shape;
+	encodeWritesThroughColumnSchemas(table);
 	table[Table.Symbol.ExtraConfigColumns] = shape;
 
 	if (extraConfig) {
@@ -145,14 +192,14 @@ export interface MySqlTableFn<TSchemaName extends string | undefined = undefined
 		extraConfig?: (
 			self: NestEmbedded<MySqlBuildColumns<TTableName, TColumnsMap>>,
 		) => (MySqlTableExtraConfigValue | MySqlTableExtraConfigValue[])[],
-	): WithEmbedColumnSchemas<
-		MySqlTableWithColumns<{
+	): MySqlTableWithColumnSchemas<
+		{
 			name: TTableName;
 			schema: TSchemaName;
 			columns: MySqlBuildColumns<TTableName, TColumnsMap>;
 			dialect: 'mysql';
 			isAlias: false;
-		}>,
+		},
 		TColumnsMap
 	>;
 
@@ -165,14 +212,14 @@ export interface MySqlTableFn<TSchemaName extends string | undefined = undefined
 		extraConfig?: (
 			self: NestEmbedded<MySqlBuildColumns<TTableName, TColumnsMap>>,
 		) => (MySqlTableExtraConfigValue | MySqlTableExtraConfigValue[])[],
-	): WithEmbedColumnSchemas<
-		MySqlTableWithColumns<{
+	): MySqlTableWithColumnSchemas<
+		{
 			name: TTableName;
 			schema: TSchemaName;
 			columns: MySqlBuildColumns<TTableName, TColumnsMap>;
 			dialect: 'mysql';
 			isAlias: false;
-		}>,
+		},
 		TColumnsMap
 	>;
 	/**
@@ -204,14 +251,14 @@ export interface MySqlTableFn<TSchemaName extends string | undefined = undefined
 		name: TTableName,
 		columns: TColumnsMap,
 		extraConfig: (self: NestEmbedded<MySqlBuildColumns<TTableName, TColumnsMap>>) => MySqlTableExtraConfig,
-	): WithEmbedColumnSchemas<
-		MySqlTableWithColumns<{
+	): MySqlTableWithColumnSchemas<
+		{
 			name: TTableName;
 			schema: TSchemaName;
 			columns: MySqlBuildColumns<TTableName, TColumnsMap>;
 			dialect: 'mysql';
 			isAlias: false;
-		}>,
+		},
 		TColumnsMap
 	>;
 
@@ -244,14 +291,14 @@ export interface MySqlTableFn<TSchemaName extends string | undefined = undefined
 		name: TTableName,
 		columns: (columnTypes: MySqlColumnBuilders) => TColumnsMap,
 		extraConfig: (self: NestEmbedded<MySqlBuildColumns<TTableName, TColumnsMap>>) => MySqlTableExtraConfig,
-	): WithEmbedColumnSchemas<
-		MySqlTableWithColumns<{
+	): MySqlTableWithColumnSchemas<
+		{
 			name: TTableName;
 			schema: TSchemaName;
 			columns: MySqlBuildColumns<TTableName, TColumnsMap>;
 			dialect: 'mysql';
 			isAlias: false;
-		}>,
+		},
 		TColumnsMap
 	>;
 }

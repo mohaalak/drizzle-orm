@@ -1,6 +1,6 @@
 import type { View } from '~/view.ts';
 import type { Column, Columns, GetColumnData, GetColumnWriteData } from './column.ts';
-import type { ApplyDomainGroupWrites, NestModel } from './embed.ts';
+import type { NestModel, WithGroupColumnSchemas } from './embed.ts';
 import { entityKind, is } from './entity.ts';
 import type { OptionalKeyOnly, RequiredKeyOnly } from './operations.ts';
 import type { SQLChunk } from './sql/sql.ts';
@@ -232,16 +232,22 @@ export type InferModel<
 	TInferMode extends 'select' | 'insert' = 'select',
 > = InferModelFromColumns<TTable['_']['columns'], TInferMode>;
 
-/** A table's row, with `embed()` groups nested and each `taggedUnion()` a union of its variants. */
+/**
+ * A table's row, with `embed()` groups nested and each `taggedUnion()` a union of its variants. A column or
+ * group with a Column Schema reads as that schema's domain value.
+ */
 export type InferSelectModel<
 	TTable extends Table,
-> = NestModel<TTable['_']['columns'], 'select'>;
+> = WithGroupColumnSchemas<TTable, NestModel<TTable['_']['columns'], 'select'>>;
 
-/** What a table takes on insert, with `embed()` groups nested and each `taggedUnion()` a union of its variants. */
+/**
+ * What a table takes on insert, with `embed()` groups nested and each `taggedUnion()` a union of its variants.
+ * A column or group with a Column Schema takes that schema's domain value.
+ */
 export type InferInsertModel<
 	TTable extends Table,
 	TOverride extends { override?: boolean } = { override: false },
-> = ApplyDomainGroupWrites<TTable, NestModel<TTable['_']['columns'], 'insert', TOverride>>;
+> = WithGroupColumnSchemas<TTable, NestModel<TTable['_']['columns'], 'insert', TOverride>>;
 
 /**
  * {@link InferInsertModel} keyed by column: the columns of an `embed()` group stay under their dotted keys

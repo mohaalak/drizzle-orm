@@ -1,8 +1,9 @@
 import type { ChangeColumnTableName, ColumnType, Dialect } from '~/column-builder.ts';
-import type { ColumnSchemaKey } from '~/column-schema.ts';
+import type { ColumnSchemaKey, ColumnSchemaLike } from '~/column-schema.ts';
 import type { AnyColumn, Column, ColumnBaseConfig, GetColumnData, UpdateColConfig } from '~/column.ts';
 import type {
 	EmbeddedColumnData,
+	EmbeddedGroupTableName,
 	EmbeddedUnionTagKey,
 	NestEmbedded,
 	UnionSharedColumnData,
@@ -56,7 +57,7 @@ type SelectPartialResult<TFields, TNullability extends Record<string, JoinNullab
 	TNullability ? {
 		[Key in keyof TFields]: TFields[Key] extends infer TField
 			? TField extends Table ? TField['_']['name'] extends keyof TNullability ? ApplyNullability<
-						SelectResultFields<NestEmbedded<TField['_']['columns']>>,
+						SelectResultFields<GetSelectTableSelection<TField>>,
 						TNullability[TField['_']['name']]
 					>
 				: never
@@ -69,6 +70,12 @@ type SelectPartialResult<TFields, TNullability extends Record<string, JoinNullab
 					TField['_']['selectedFields'],
 					SubqueryResultField<TField>,
 					'You can only select one column in the subquery'
+				>
+				// A group with a Column Schema reads as its domain value, null when its table is.
+			: TField extends { readonly [ColumnSchemaKey]: infer TSchema extends ColumnSchemaLike } ? ApplyNullability<
+					TSchema['Type'],
+					EmbeddedGroupTableName<TField> extends infer TTableName extends keyof TNullability ? TNullability[TTableName]
+						: 'nullable'
 				>
 			: TField extends Record<string, any>
 				? [EmbeddedUnionTagKey<TField>] extends [never]
@@ -193,7 +200,10 @@ export type GetSelectTableName<TTable extends TableLike> = TTable extends Table 
 	: never;
 
 export type GetSelectTableSelection<TTable extends TableLike> = TTable extends Table
-	? NestEmbedded<TTable['_']['columns']>
+	// A table's groups that carry Column Schemas carry them in its selection too.
+	? TTable['_'] extends { readonly groupColumnSchemas: infer TGroupSchemas }
+		? NestEmbedded<TTable['_']['columns']> & TGroupSchemas
+	: NestEmbedded<TTable['_']['columns']>
 	: TTable extends Subquery | View ? TTable['_']['selectedFields']
 	: TTable extends SQL ? {}
 	: never;
@@ -203,10 +213,11 @@ export type SubqueryResultField<TSubquery extends Subquery> =
 	| null;
 
 export type SelectResultField<T, TDeep extends boolean = true> = T extends DrizzleTypeError<any> ? T
-	: T extends Table
-		? Equal<TDeep, true> extends true ? SelectResultField<NestEmbedded<T['_']['columns']>, false> : never
+	: T extends Table ? Equal<TDeep, true> extends true ? SelectResultField<GetSelectTableSelection<T>, false> : never
 	: T extends Column<any> ? GetColumnData<T>
 	: T extends SQL | SQL.Aliased ? T['_']['type']
+	// A group with a Column Schema reads as its domain value.
+	: T extends { readonly [ColumnSchemaKey]: infer TSchema extends ColumnSchemaLike } ? TSchema['Type']
 	: T extends Record<string, any>
 		? [EmbeddedUnionTagKey<T>] extends [never] ? SelectResultFields<WithoutColumnSchema<T>, true>
 		: SelectUnionResult<WithoutColumnSchema<T>, EmbeddedUnionTagKey<T>>

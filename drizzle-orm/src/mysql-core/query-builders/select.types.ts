@@ -1,4 +1,4 @@
-import type { NestEmbedded } from '~/embed.ts';
+import type { ReadableSource } from '~/column-schema.ts';
 import type { MySqlColumn } from '~/mysql-core/columns/index.ts';
 import type { MySqlRuntimeHKT } from '~/mysql-core/session.ts';
 import type { MySqlTable, MySqlTableWithColumns } from '~/mysql-core/table.ts';
@@ -13,6 +13,7 @@ import type {
 	AppendToResult,
 	BuildSubquerySelection,
 	GetSelectTableName,
+	GetSelectTableSelection,
 	JoinNullability,
 	JoinType,
 	MapColumnsToTableAlias,
@@ -105,7 +106,7 @@ export type MySqlJoin<
 				T['_']['tableName'],
 				T['_']['selection'],
 				TJoinedName,
-				TJoinedTable extends MySqlTable ? NestEmbedded<TJoinedTable['_']['columns']>
+				TJoinedTable extends MySqlTable ? GetSelectTableSelection<TJoinedTable>
 					: TJoinedTable extends Subquery | View ? TJoinedTable['_']['selectedFields']
 					: never,
 				T['_']['selectMode']
@@ -129,7 +130,7 @@ export type MySqlJoinFn<
 	TJoinedTable extends (TIsLateral extends true ? Subquery | SQL : MySqlTable | Subquery | MySqlViewBase | SQL),
 	TJoinedName extends GetSelectTableName<TJoinedTable> = GetSelectTableName<TJoinedTable>,
 >(
-	table: TJoinedTable,
+	table: TJoinedTable & ReadableSource<TJoinedTable>,
 	on: ((aliases: T['_']['selection']) => SQL | undefined) | SQL | undefined,
 	onIndex?:
 		| (TJoinedTable extends MySqlTable ? IndexConfig
@@ -145,7 +146,7 @@ export type MySqlCrossJoinFn<
 	TJoinedTable extends (TIsLateral extends true ? Subquery | SQL : MySqlTable | Subquery | MySqlViewBase | SQL),
 	TJoinedName extends GetSelectTableName<TJoinedTable> = GetSelectTableName<TJoinedTable>,
 >(
-	table: TJoinedTable,
+	table: TJoinedTable & ReadableSource<TJoinedTable>,
 	onIndex?:
 		| (TJoinedTable extends MySqlTable ? IndexConfig
 			: 'Index hint configuration is allowed only for MySqlTable and not for subqueries or views')

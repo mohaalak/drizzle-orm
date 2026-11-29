@@ -1,3 +1,4 @@
+import type { ColumnSchemasComplete } from '~/column-schema.ts';
 import type { InsertColumnListArg, InsertColumnListKey, ResolvedInsertColumnList } from '~/embed.ts';
 import { entityKind } from '~/entity.ts';
 import type { AnyRelations, EmptyRelations } from '~/relations.ts';
@@ -164,7 +165,9 @@ export interface MySqlAsyncDatabase<
 	 * await db.update(cars).set({ color: 'red' }).where(eq(cars.brand, 'BMW'));
 	 * ```
 	 */
-	update<TTable extends MySqlTable>(table: TTable): MySqlUpdateBuilder<TTable, TQueryResult, MySqlAsyncUpdateHKT>;
+	update<TTable extends MySqlTable>(
+		table: TTable & ColumnSchemasComplete,
+	): MySqlUpdateBuilder<TTable, TQueryResult, MySqlAsyncUpdateHKT>;
 
 	/**
 	 * Creates an insert query.
@@ -193,7 +196,7 @@ export interface MySqlAsyncDatabase<
 		TColumnList extends InsertColumnListKey<InferInsertColumns<TTable>>[] = [],
 		TRequiredKeys extends string = RequiredInsertKeys<TTable>,
 	>(
-		table: TTable,
+		table: TTable & ColumnSchemasComplete,
 		...columns: InsertColumnListArg<InferInsertColumns<TTable>, TColumnList, TRequiredKeys>
 	): MySqlInsertBuilder<
 		TTable,
@@ -221,7 +224,7 @@ export interface MySqlAsyncDatabase<
 	 * await db.delete(cars).where(eq(cars.color, 'green'));
 	 * ```
 	 */
-	delete<TTable extends MySqlTable>(table: TTable): MySqlAsyncDeleteBase<TTable, TQueryResult>;
+	delete<TTable extends MySqlTable>(table: TTable & ColumnSchemasComplete): MySqlAsyncDeleteBase<TTable, TQueryResult>;
 
 	/**
 	 * Executes raw SQL query, responding with rows as arrays of values

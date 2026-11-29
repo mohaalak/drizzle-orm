@@ -1,10 +1,10 @@
 import type { GetColumnWriteData } from '~/column.ts';
 import {
-	type ApplyDomainGroupWritesPartial,
 	getTableShape,
 	type HasEmbeddedUnions,
 	type NestEmbeddedPartial,
 	type NestModelPartial,
+	type WithGroupColumnSchemasPartial,
 } from '~/embed.ts';
 import { entityKind, is } from '~/entity.ts';
 import type { MySqlDialect } from '~/mysql-core/dialect.ts';
@@ -38,7 +38,7 @@ export interface MySqlUpdateConfig {
 export type MySqlUpdateSetSource<
 	TTable extends MySqlTable,
 	TModel extends Record<string, any> = InferInsertColumns<TTable>,
-> = ApplyDomainGroupWritesPartial<
+> = WithGroupColumnSchemasPartial<
 	TTable,
 	& (HasEmbeddedUnions<TTable['_']['columns']> extends true ? NestModelPartial<
 			Pick<TTable['_']['columns'], keyof TModel & string>,

@@ -10,9 +10,10 @@ import type {
 	HasGenerated,
 	IsAutoincrement,
 } from '~/column-builder.ts';
+import type { MarkColumnsWithoutSchema } from '~/column-schema.ts';
 import type { ColumnBaseConfig } from '~/column.ts';
 import { Column } from '~/column.ts';
-import type { EmbedBuilder, FlattenEmbedBuilders } from '~/embed.ts';
+import type { EmbedBuilder, EmbedColumnSchemas, FlattenEmbedBuilders } from '~/embed.ts';
 import { entityKind } from '~/entity.ts';
 import type { ForeignKey, UpdateDeleteAction } from '~/mysql-core/foreign-keys.ts';
 import { ForeignKeyBuilder } from '~/mysql-core/foreign-keys.ts';
@@ -122,12 +123,20 @@ export type MySqlTableColumnsMap = Record<string, ColumnBuilderBase | EmbedBuild
 
 type HasEmbeds<TConfigMap> = [Extract<TConfigMap[keyof TConfigMap], EmbedBuilder>] extends [never] ? false : true;
 
+/**
+ * A table definition's built columns, keyed as in the table's flat column map. A column that needs a
+ * Column Schema and has none is marked, so its table cannot be read or written and its `where` values
+ * name it.
+ */
 export type MySqlBuildColumns<
 	TTableName extends string,
 	TConfigMap extends MySqlTableColumnsMap,
-> = HasEmbeds<TConfigMap> extends true
-	? BuildColumns<TTableName, Assume<FlattenEmbedBuilders<TConfigMap>, Record<string, ColumnBuilderBase>>, 'mysql'>
-	: BuildColumns<TTableName, Assume<TConfigMap, Record<string, ColumnBuilderBase>>, 'mysql'>;
+> = MarkColumnsWithoutSchema<
+	HasEmbeds<TConfigMap> extends true
+		? BuildColumns<TTableName, Assume<FlattenEmbedBuilders<TConfigMap>, Record<string, ColumnBuilderBase>>, 'mysql'>
+		: BuildColumns<TTableName, Assume<TConfigMap, Record<string, ColumnBuilderBase>>, 'mysql'>,
+	[keyof EmbedColumnSchemas<TConfigMap>] extends [never] ? false : true
+>;
 
 export interface MySqlColumnWithAutoIncrementConfig {
 	autoIncrement: boolean;

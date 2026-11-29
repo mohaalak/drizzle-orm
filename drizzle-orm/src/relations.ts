@@ -10,7 +10,8 @@ import {
 import { View, type ViewConfig } from '~/view.ts';
 import { aliasedTable } from './alias.ts';
 import type { CodecsCollection, NormalizeArrayCodec, NormalizeCodec } from './codecs.ts';
-import type { AnyColumn, Column, Columns } from './column.ts';
+import type { ColumnSchemasComplete } from './column-schema.ts';
+import type { AnyColumn, Column, Columns, GetColumnData } from './column.ts';
 import {
 	type EmbeddedGroupKeys,
 	type EmbeddedGroupOf,
@@ -24,6 +25,7 @@ import {
 	type NestEmbedded,
 	type NestModel,
 	prefixEmbeddedGroupFilter,
+	type WithGroupColumnSchemas,
 } from './embed.ts';
 import { entityKind, is } from './entity.ts';
 import { DrizzleError } from './errors.ts';
@@ -928,19 +930,33 @@ type NarrowRowByWhere<TEntry extends SchemaEntry, TRow, TWhere> = TWhere extends
 	: TRow
 	: TRow;
 
+/**
+ * A relational row before the Column Schemas of its groups apply, so its `where` narrows the groups'
+ * columns. For a table whose groups carry none, its row.
+ */
+type InferSchemaEntryRowModel<TEntry extends SchemaEntry> = TEntry extends Table<any>
+	? TEntry['_'] extends { readonly groupColumnSchemas: unknown } ? NestModel<TEntry['_']['columns'], 'select'>
+	: InferSchemaEntrySelectModel<TEntry>
+	: InferSchemaEntrySelectModel<TEntry>;
+
 export type BuildQueryResult<
 	TSchema extends TablesRelationalConfig,
 	TTableConfig extends TableRelationalConfig,
 	TFullSelection extends true | Record<string, unknown>,
-	TModel extends Record<string, unknown> = InferSchemaEntrySelectModel<TTableConfig['table']>,
-> = TFullSelection extends true | Record<string, never> ? TModel
+	TModel extends Record<string, unknown> = InferSchemaEntryRowModel<TTableConfig['table']>,
+> = TFullSelection extends true | Record<string, never> ? WithGroupColumnSchemas<TTableConfig['table'], TModel>
 	: TFullSelection extends Record<string, unknown> ? Simplify<
-			& NarrowRowByWhere<
+			// A group with a Column Schema selected whole reads as its domain value, once its `where` has narrowed it.
+			& WithGroupColumnSchemas<
 				TTableConfig['table'],
-				TFullSelection['columns'] extends Record<string, unknown>
-					? InferRelationalQueryColumnsResult<TTableConfig['table'], TModel, TFullSelection['columns']>
-					: TModel,
-				TFullSelection['where']
+				NarrowRowByWhere<
+					TTableConfig['table'],
+					TFullSelection['columns'] extends Record<string, unknown>
+						? InferRelationalQueryColumnsResult<TTableConfig['table'], TModel, TFullSelection['columns']>
+						: TModel,
+					TFullSelection['where']
+				>,
+				TFullSelection['columns'] extends Record<string, unknown> ? TFullSelection['columns'] : true
 			>
 			& (TFullSelection['extras'] extends Record<string, SQLWrapper | ((...args: any[]) => SQLWrapper)> ? {
 					[
@@ -1718,10 +1734,10 @@ export interface RelationsFilterCommons<
 }
 
 /**
- * The value a filter compares a column with: the column's data, or its Column Schema's domain value on a
- * table wrapped in `withDomainWrites`.
+ * The value a filter compares a column with: the column's data, or its Column Schema's domain value. A
+ * column that needs a Column Schema and has none takes none.
  */
-type ColumnFilterData<TColumn> = TColumn extends { _: { domainWrite: { value: infer TValue } } } ? TValue
+type ColumnFilterData<TColumn> = TColumn extends Column ? GetColumnData<TColumn, 'raw'>
 	: TColumn extends { _: { data: infer Data } } ? Data
 	: unknown;
 
@@ -1919,6 +1935,14 @@ export type RelationsBuilderConfig<TTables extends Schema> = {
 
 export type AnyRelationsBuilderConfig = Record<string, RelationsBuilderConfigValue>;
 
+/**
+ * What a relational schema must satisfy: a relational query reads its tables, so none of them may have a
+ * column without a Column Schema it needs.
+ */
+export type ReadableSchema<TSchema> = {
+	[K in keyof TSchema]: TSchema[K] extends Table<any> ? ColumnSchemasComplete : unknown;
+};
+
 export type ExtractTablesFromSchema<TSchema extends Record<string, unknown>> = {
 	[K in keyof TSchema as TSchema[K] extends SchemaEntry ? K extends string ? K : never : never]: Assume<
 		TSchema[K],
@@ -1966,7 +1990,7 @@ export function defineRelations<
 	TSchema extends Record<string, unknown>,
 	TTables extends Schema = ExtractTablesFromSchema<TSchema>,
 >(
-	schema: TSchema,
+	schema: TSchema & ReadableSchema<TSchema>,
 ): ExtractTablesWithRelations<{}, TTables>;
 /** Builds relational config for every table in schema */
 export function defineRelations<
@@ -1974,7 +1998,7 @@ export function defineRelations<
 	TConfig extends RelationsBuilderConfig<TTables>,
 	TTables extends Schema = ExtractTablesFromSchema<TSchema>,
 >(
-	schema: TSchema,
+	schema: TSchema & ReadableSchema<TSchema>,
 	relations: (helpers: RelationsBuilder<TTables>) => TConfig,
 ): ExtractTablesWithRelations<TConfig, TTables>;
 export function defineRelations(
@@ -1996,7 +2020,7 @@ export function defineRelationsPart<
 	TSchema extends Record<string, unknown>,
 	TTables extends Schema = ExtractTablesFromSchema<TSchema>,
 >(
-	schema: TSchema,
+	schema: TSchema & ReadableSchema<TSchema>,
 ): ExtractTablesWithRelationsParts<IncludeEveryTable<TTables>, TTables>;
 /** Builds relational config only for tables present in relational config */
 export function defineRelationsPart<
@@ -2004,7 +2028,7 @@ export function defineRelationsPart<
 	TConfig extends RelationsBuilderConfig<TTables>,
 	TTables extends Schema = ExtractTablesFromSchema<TSchema>,
 >(
-	schema: TSchema,
+	schema: TSchema & ReadableSchema<TSchema>,
 	relations: (helpers: RelationsBuilder<TTables>) => TConfig,
 ): ExtractTablesWithRelationsParts<TConfig, TTables>;
 export function defineRelationsPart(

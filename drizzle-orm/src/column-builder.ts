@@ -313,10 +313,11 @@ export abstract class ColumnBuilder<
 	}
 
 	/**
-	 * Gives the column its Column Schema: the schema from the value the driver reads to the column's
-	 * domain value. Drizzle records it without changing the column's type or its writes; read it back
-	 * with `getColumnSchema(column)`. A table wrapped in `withDomainWrites` (from `drizzle-orm/effect-schema`)
-	 * takes domain values in its writes and encodes them through it.
+	 * Gives the column its Column Schema: the Effect Schema from the value the driver reads to the column's
+	 * domain value. Writes and `where` values take the domain value, an `Option` of it when the column is
+	 * nullable, and are encoded through it. Reads are typed as the domain value and not decoded. Read it
+	 * back with `getColumnSchema(column)`. Once a table gives a Column Schema to any column or group, every
+	 * column of it needs one before the table can be read or written.
 	 *
 	 * @example
 	 * ```ts
