@@ -5,7 +5,7 @@ import { Expect } from 'type-tests/utils.ts';
 import { type ColumnSchemaOf, getColumnSchema } from '~/column-schema.ts';
 import type { EffectMysql2Database } from '~/effect-mysql2/index.ts';
 import type { FilteredUnionTags, NarrowRowByFilter, NotNullFilterKeys } from '~/mysql-core/index.ts';
-import { embed, int, json, mysqlTable, serial, taggedUnion, varchar } from '~/mysql-core/index.ts';
+import { alias, embed, int, json, mysqlTable, serial, taggedUnion, varchar } from '~/mysql-core/index.ts';
 import { drizzle } from '~/mysql2/index.ts';
 import { defineRelations } from '~/relations.ts';
 import { eq, inArray, isNull } from '~/sql/expressions/index.ts';
@@ -183,6 +183,8 @@ Expect<
 	defineRelations({ users, incomplete });
 	// @ts-expect-error - `id`, `geo.lat` and `geo.lng` have no Column Schema
 	db.select().from(groupOnly);
+	// @ts-expect-error - an alias of the table has the same columns without a Column Schema
+	db.select().from(alias(incomplete, 'incomplete_alias'));
 
 	// It cannot be written.
 	// @ts-expect-error - `note` and `address.zip` have no Column Schema
@@ -266,6 +268,17 @@ Expect<Equal<InferSelectModel<typeof places>, PlaceRow>>();
 			}[]
 		>
 	>();
+
+	// An alias of a table, and a subquery of it, read as the table does.
+	const aliased = alias(places, 'aliased_places');
+	const aliasRows = await db.select().from(aliased);
+	Expect<Equal<typeof aliasRows, PlaceRow[]>>();
+	const subqueryRows = await db.select().from(db.select().from(places).as('places_subquery'));
+	Expect<Equal<typeof subqueryRows, PlaceRow[]>>();
+	const subqueryPicked = await db.select().from(
+		db.select({ geo: places.address.geo, plain: places.plain }).from(places).as('picked_subquery'),
+	);
+	Expect<Equal<typeof subqueryPicked, { geo: GeoLocation; plain: { label: Option.Option<Label> } }[]>>();
 
 	// A table an outer join can leave empty reads as `null`, whatever its columns' Column Schemas.
 	const joined = await db.select().from(users).leftJoin(places, eq(users.id, places.id));

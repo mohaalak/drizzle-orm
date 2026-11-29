@@ -124,18 +124,20 @@ export type AddAliasToSelection<
 > = Simplify<
 	IsNever<TSelection> extends true ? any
 		: {
-			[Key in keyof TSelection]: TSelection[Key] extends Column
+			[Key in keyof TSelection as Key extends typeof ColumnSchemaKey ? never : Key]: TSelection[Key] extends Column
 				? ChangeColumnTableName<TSelection[Key], TAlias, TDialect>
 				: TSelection[Key] extends Table
-					? AddAliasToSelection<NestEmbedded<TSelection[Key]['_']['columns']>, TAlias, TDialect>
+					? AddAliasToSelection<GetSelectTableSelection<TSelection[Key]>, TAlias, TDialect>
 				: TSelection[Key] extends SQL | SQL.Aliased ? TSelection[Key]
 				: TSelection[Key] extends Subquery ? FromSingleKeyObject<
 						TSelection[Key]['_']['selectedFields'],
 						SQL.Aliased<SubqueryResultField<TSelection[Key]>>,
 						'You can only select one column in the subquery'
 					>
-				// a nested object, such as an `embed()` group, which may hold further groups
-				: TSelection[Key] extends ColumnsSelection ? AddAliasToSelection<TSelection[Key], TAlias, TDialect>
+				// a nested object, such as an `embed()` group, which may hold further groups and keeps its Column Schema
+				: WithoutColumnSchema<TSelection[Key]> extends ColumnsSelection ?
+						& AddAliasToSelection<WithoutColumnSchema<TSelection[Key]>, TAlias, TDialect>
+						& ColumnSchemaOfGroup<TSelection[Key]>
 				: never;
 		}
 >;
@@ -158,11 +160,10 @@ export type BuildSubquerySelection<
 > = TSelection extends never ? any
 	:
 		& {
-			[Key in keyof TSelection]: TSelection[Key] extends SQL
+			[Key in keyof TSelection as Key extends typeof ColumnSchemaKey ? never : Key]: TSelection[Key] extends SQL
 				? DrizzleTypeError<'You cannot reference this field without assigning it an alias first - use `.as(<alias>)`'>
 				: TSelection[Key] extends SQL.Aliased ? TSelection[Key]
-				: TSelection[Key] extends Table
-					? BuildSubquerySelection<NestEmbedded<TSelection[Key]['_']['columns']>, TNullability>
+				: TSelection[Key] extends Table ? BuildSubquerySelection<GetSelectTableSelection<TSelection[Key]>, TNullability>
 				: TSelection[Key] extends Column
 					? ApplyNullabilityToColumn<TSelection[Key], TNullability[TSelection[Key]['_']['tableName']]>
 				: TSelection[Key] extends Subquery ? FromSingleKeyObject<
@@ -170,10 +171,18 @@ export type BuildSubquerySelection<
 						SQL.Aliased<SubqueryResultField<TSelection[Key]>>,
 						'You can only select one column in the subquery'
 					>
-				: TSelection[Key] extends ColumnsSelection ? BuildSubquerySelection<TSelection[Key], TNullability>
+				// A group keeps its Column Schema, so a read of the subquery takes it as its domain value.
+				: WithoutColumnSchema<TSelection[Key]> extends ColumnsSelection ?
+						& BuildSubquerySelection<WithoutColumnSchema<TSelection[Key]>, TNullability>
+						& ColumnSchemaOfGroup<TSelection[Key]>
 				: never;
 		}
 		& {};
+
+/** The Column Schema a group carries, under {@link ColumnSchemaKey}: `{}` for a group without one. */
+type ColumnSchemaOfGroup<TGroup> = TGroup extends { readonly [ColumnSchemaKey]: infer TSchema }
+	? { readonly [ColumnSchemaKey]: TSchema }
+	: {};
 
 type SetJoinsNullability<TNullabilityMap extends Record<string, JoinNullability>, TValue extends JoinNullability> = {
 	[Key in keyof TNullabilityMap]: TValue;
