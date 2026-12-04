@@ -1,6 +1,7 @@
+import type * as Option from 'effect/Option';
 import type { ColumnBuilderBase } from './column-builder.ts';
 import { ColumnSchemaKey, type ColumnSchemaLike, type HasColumnSchema } from './column-schema.ts';
-import type { Column, Columns, GetColumnWriteData } from './column.ts';
+import type { Column, Columns, GetColumnValue, GetColumnWriteData } from './column.ts';
 import { entityKind, is } from './entity.ts';
 import type { BuildRelationalQueryResult, RelationalRowsMapper } from './relations.ts';
 import type { SQL } from './sql/sql.ts';
@@ -52,9 +53,10 @@ export class EmbedBuilder<TColumns extends Record<string, ColumnBuilderBase | Em
 	) {}
 
 	/**
-	 * Gives the group its Column Schema: the schema from the record its columns hold to the group's
-	 * domain value. Drizzle records it without changing the group's type or its writes; read it back
-	 * from the built table with `getColumnSchema(table.group)`.
+	 * Gives the group its Column Schema: the Effect Schema from the record its columns hold to the group's
+	 * domain value. A write takes the group whole as the domain value and encodes it through it, and a
+	 * read of the whole group is typed as the domain value. Read it back from the built table with
+	 * `getColumnSchema(table.group)`.
 	 */
 	schema<TSchema extends ColumnSchemaLike>(schema: TSchema): HasColumnSchema<this, TSchema> {
 		this.columnSchema = schema;
@@ -549,7 +551,7 @@ export function nestEmbeddedColumns<TColumns extends Record<string, Column>>(
 }
 
 /**
- * Encodes a group's domain value into the record of its columns' values. `withDomainWrites` sets one
+ * Encodes a group's domain value into the record of its columns' values. A table's builder sets one
  * on each group of its table that carries a Column Schema.
  *
  * @internal
@@ -560,7 +562,7 @@ export type EmbeddedGroupEncoder = (value: unknown) => Record<string, unknown>;
 export const EmbeddedGroupEncoderKey = Symbol.for('drizzle:EmbeddedGroupEncoder');
 
 /**
- * Marks a column whose driver mapping encodes through its Column Schema. `withDomainWrites` sets it.
+ * Marks a column whose driver mapping encodes through its Column Schema. A table's builder sets it.
  *
  * @internal
  */
@@ -1214,9 +1216,12 @@ export type FilteredUnionTags<TFilter> = TFilter extends string | number | boole
 	: TFilter extends { in: readonly (infer TValue extends string | number | boolean)[] } ? TValue
 	: never;
 
+/** A value a `{ isNotNull: true }` filter has found set: an `Option`'s value, or the value without `null`. */
+type NotNullValue<TValue> = TValue extends Option.Option<infer TInner> ? TInner : Exclude<TValue, null>;
+
 type NarrowGroupByFilter<TValue, TGroup, TFilter> = [keyof TGroup] extends [never]
 	// A column, which `{ isNotNull: true }` narrows to not null.
-	? TFilter extends { isNotNull: true } ? Exclude<TValue, null> : TValue
+	? TFilter extends { isNotNull: true } ? NotNullValue<TValue> : TValue
 	// Not distributed over `TValue`: a union's variants are narrowed together.
 	: TFilter extends Record<string, unknown>
 		? [TValue] extends [Record<string, unknown>]
@@ -1467,8 +1472,7 @@ export type DeclaredColumnNotNull<TColumn> = TColumn extends { _: { unionMember:
 	: TColumn extends { _: { notNull: true } } ? true
 	: false;
 
-type ColumnValue<TColumn extends Column, TNotNull> = TNotNull extends true ? TColumn['_']['data']
-	: TColumn['_']['data'] | null;
+type ColumnValue<TColumn extends Column, TNotNull> = GetColumnValue<TColumn, TNotNull>;
 
 /** A column's value as its own variant reads it. */
 export type EmbeddedColumnData<TColumn extends Column> = ColumnValue<TColumn, DeclaredColumnNotNull<TColumn>>;
@@ -1683,47 +1687,63 @@ export type EmbedColumnSchemas<TColumns> = {
 };
 
 /**
- * A built table with the Column Schemas of its groups readable from its groups. The table's type is
- * unchanged when no group carries a Column Schema.
+ * Marks a built table whose `embed()` / `taggedUnion()` groups carry Column Schemas, with those groups'
+ * Column Schemas nested as in {@link EmbedColumnSchemas}. Reads and writes of such a table take each of
+ * those groups as its Column Schema's domain value.
  */
-export type WithEmbedColumnSchemas<TTable, TColumns> = [keyof EmbedColumnSchemas<TColumns>] extends [never] ? TTable
-	: TTable & EmbedColumnSchemas<TColumns>;
+export interface WithGroupColumnSchemasMarker<TGroupSchemas> {
+	readonly _: { readonly groupColumnSchemas: TGroupSchemas };
+}
 
 /** A group without the Column Schema it carries: the group's columns as a selection reads them. */
 export type WithoutColumnSchema<T> = T extends { readonly [ColumnSchemaKey]: unknown } ? Omit<T, typeof ColumnSchemaKey>
 	: T;
 
-type GroupWriteValue<TValue, TGroup> = TValue extends Record<string, unknown>
+/** The name of the table the columns of a group belong to. */
+export type EmbeddedGroupTableName<TGroup> = {
+	[K in keyof TGroup & string]: TGroup[K] extends Column ? TGroup[K]['_']['tableName']
+		: EmbeddedGroupTableName<TGroup[K]>;
+}[keyof TGroup & string];
+
+type GroupValue<TValue, TGroup, TConfig> = TValue extends Record<string, unknown>
 	// A union's variant holds its own columns, and its groups, under the variant's name.
-	? [EmbeddedUnionTagKey<TGroup>] extends [never] ? DomainGroupWrites<TValue, TGroup>
+	? [EmbeddedUnionTagKey<TGroup>] extends [never] ? ApplyGroupColumnSchemas<TValue, TGroup, TConfig>
 	: TValue extends { [K in EmbeddedUnionTagKey<TGroup>]: infer TTag extends keyof TGroup }
-		? DomainGroupWrites<TValue, TGroup[TTag]>
+		? ApplyGroupColumnSchemas<TValue, TGroup[TTag], TConfig>
 	: TValue
 	: TValue;
 
-type DomainGroupWrites<TModel, TShape> = {
-	[K in keyof TModel]: K extends keyof TShape
-		? TShape[K] extends { readonly [ColumnSchemaKey]: infer TSchema extends ColumnSchemaLike } ? TSchema['Type']
-		: TShape[K] extends Column ? TModel[K]
-		: GroupWriteValue<TModel[K], TShape[K]>
+/**
+ * `TModel` with each `embed()` / `taggedUnion()` group that carries a Column Schema taken as that schema's
+ * domain value. `TShape` holds the groups with their Column Schemas, as a built table does. A group that
+ * `TConfig` selects in part, as a relational query's `columns` can, keeps its columns' values; `true`
+ * selects every group whole.
+ */
+export type ApplyGroupColumnSchemas<TModel, TShape, TConfig = true> = {
+	[K in keyof TModel]: K extends keyof TShape ? TShape[K] extends Column ? TModel[K]
+		: TConfig extends { [P in K]: infer TGroupConfig extends Record<string, unknown> }
+			? [EmbeddedUnionTagKey<TShape[K]>] extends [never] ? GroupValue<TModel[K], TShape[K], TGroupConfig>
+			: TModel[K]
+		: TShape[K] extends { readonly [ColumnSchemaKey]: infer TSchema extends ColumnSchemaLike } ? TSchema['Type']
+		: GroupValue<TModel[K], TShape[K], true>
 		: TModel[K];
 };
 
 /**
- * A write's value for a table, with each `embed()` / `taggedUnion()` group that carries a Column
- * Schema taken as its domain value, when the table is wrapped in `withDomainWrites`. Otherwise `TModel`.
+ * A model of the table `TTable`, with each group that carries a Column Schema taken as that schema's domain
+ * value. `TModel` itself for a table whose groups carry none.
  */
-export type ApplyDomainGroupWrites<TTable, TModel> = TTable extends { readonly _: { readonly domainWrites: true } }
-	? DomainGroupWrites<TModel, TTable>
+export type WithGroupColumnSchemas<TTable, TModel, TConfig = true> = TTable extends
+	{ readonly _: { readonly groupColumnSchemas: unknown } } ? ApplyGroupColumnSchemas<TModel, TTable, TConfig>
 	: TModel;
 
 /**
- * {@link ApplyDomainGroupWrites} for an update's `set`, where every key is optional. It is a mapped type
+ * {@link WithGroupColumnSchemas} for an update's `set`, where every key is optional. It is a mapped type
  * rather than a conditional one, so an empty object stays assignable to it while the table is generic.
  */
-export type ApplyDomainGroupWritesPartial<TTable, TModel> = {
-	[K in keyof TModel]?: TTable extends { readonly _: { readonly domainWrites: true } }
-		? DomainGroupWrites<{ [P in K]: TModel[K] }, TTable>[K]
+export type WithGroupColumnSchemasPartial<TTable, TModel> = {
+	[K in keyof TModel]?: TTable extends { readonly _: { readonly groupColumnSchemas: unknown } }
+		? ApplyGroupColumnSchemas<{ [P in K]: TModel[K] }, TTable>[K]
 		: TModel[K];
 };
 

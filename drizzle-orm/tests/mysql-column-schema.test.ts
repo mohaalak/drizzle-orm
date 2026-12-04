@@ -4,8 +4,7 @@ import * as SchemaTransformation from 'effect/SchemaTransformation';
 import { createPool, type Pool } from 'mysql2/promise';
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'vitest';
 import { getColumnSchema } from '~/column-schema.ts';
-import { withDomainWrites } from '~/effect-schema';
-import { embed, int, mysqlTable, serial, taggedUnion, varchar } from '~/mysql-core';
+import { embed, int, json, mysqlTable, serial, taggedUnion, varchar } from '~/mysql-core';
 import { drizzle } from '~/mysql2';
 import { defineRelations } from '~/relations';
 import { asc, eq, sql } from '~/sql';
@@ -17,12 +16,13 @@ const connectionString = process.env['MYSQL_CONNECTION_STRING'];
 const UserId = Schema.Number.pipe(Schema.brand('UserId'));
 const Email = Schema.String.pipe(Schema.brand('Email'));
 const Cents = Schema.Number.pipe(Schema.brand('Cents'));
+const Note = Schema.String.pipe(Schema.brand('Note'));
 
 const users = mysqlTable('column_schema_users', {
 	id: serial().primaryKey().schema(UserId),
 	email: varchar({ length: 100 }).notNull().schema(Email),
 	balance: int().schema(Cents),
-	note: varchar({ length: 100 }),
+	note: varchar({ length: 100 }).schema(Note),
 });
 
 const plainUsers = mysqlTable('column_schema_users', {
@@ -34,21 +34,23 @@ const plainUsers = mysqlTable('column_schema_users', {
 
 const City = Schema.String.pipe(Schema.brand('City'));
 const Latitude = Schema.Number.pipe(Schema.brand('Latitude'));
+const Longitude = Schema.Number.pipe(Schema.brand('Longitude'));
+const Label = Schema.String.pipe(Schema.brand('Label'));
 const Geo = Schema.Struct({ lat: Schema.Number, lng: Schema.Number });
 const Address = Schema.Struct({ city: Schema.String });
 const Uploader = Schema.Struct({ kind: Schema.String });
 
 const places = mysqlTable('column_schema_places', {
-	id: serial().primaryKey(),
+	id: serial().primaryKey().schema(UserId),
 	address: embed({
 		city: varchar({ length: 100 }).notNull().schema(City),
-		geo: embed({ lat: int().schema(Latitude), lng: int() }).schema(Geo),
+		geo: embed({ lat: int().schema(Latitude), lng: int().schema(Longitude) }).schema(Geo),
 	}).schema(Address),
 	uploader: taggedUnion('kind', varchar({ length: 16 }), {
 		staff: { staffId: int().notNull().schema(UserId) },
 		system: {},
 	}).schema(Uploader),
-	plain: embed({ label: varchar({ length: 100 }) }),
+	plain: embed({ label: varchar({ length: 100 }).schema(Label) }),
 });
 
 const plainPlaces = mysqlTable('column_schema_places', {
@@ -73,7 +75,8 @@ describe('column schemas', () => {
 		expect(getColumnSchema(places.address.city)).toBe(City);
 		expect(getColumnSchema(places.address.geo.lat)).toBe(Latitude);
 		expect(getColumnSchema(places.uploader.staff.staffId)).toBe(UserId);
-		expect(getColumnSchema(places.address.geo.lng)).toBeUndefined();
+		expect(getColumnSchema(places.address.geo.lng)).toBe(Longitude);
+		expect(getColumnSchema(plainPlaces.address.geo.lng)).toBeUndefined();
 	});
 
 	test('a builder selection gives back the Column Schemas of what it selects', () => {
@@ -92,10 +95,11 @@ describe('column schemas', () => {
 		const db = drizzle.mock({ relations: defineRelations({ places }) });
 		const plainDb = drizzle.mock({ relations: defineRelations({ places: plainPlaces }) });
 
-		const insert = { address: { city: 'Rome', geo: { lat: 1 } }, uploader: { kind: 'staff', staffId: 2 } } as const;
+		// Each group's Column Schema encodes the record its columns hold, so the same record is written.
+		const insert = { address: { city: 'Rome' }, uploader: { kind: 'system' } } as const;
 		expect(db.insert(places).values(insert).toSQL()).toEqual(plainDb.insert(plainPlaces).values(insert).toSQL());
-		expect(db.update(places).set({ address: { geo: null }, uploader: { kind: 'system' } }).toSQL()).toEqual(
-			plainDb.update(plainPlaces).set({ address: { geo: null }, uploader: { kind: 'system' } }).toSQL(),
+		expect(db.update(places).set({ uploader: { kind: 'system' } }).toSQL()).toEqual(
+			plainDb.update(plainPlaces).set({ uploader: { kind: 'system' } }).toSQL(),
 		);
 		expect(db.select({ address: places.address, uploader: places.uploader }).from(places).toSQL()).toEqual(
 			plainDb.select({ address: plainPlaces.address, uploader: plainPlaces.uploader }).from(plainPlaces).toSQL(),
@@ -114,34 +118,28 @@ describe('column schemas', () => {
 		expect(getColumnSchema(users.id)).toBe(UserId);
 		expect(getColumnSchema(users.email)).toBe(Email);
 		expect(getColumnSchema(users.balance)).toBe(Cents);
-		expect(getColumnSchema(users.note)).toBeUndefined();
+		expect(getColumnSchema(users.note)).toBe(Note);
+		expect(getColumnSchema(plainUsers.note)).toBeUndefined();
 	});
 
-	test('a table with Column Schemas builds the same SQL as one without', () => {
+	test('a table with brand Column Schemas builds the same SQL as one without', () => {
 		const db = drizzle.mock({ relations: defineRelations({ users }) });
 		const plainDb = drizzle.mock({ relations: defineRelations({ users: plainUsers }) });
+		const email = 'a@x.io' as typeof Email.Type;
 
-		const insert = { email: 'a@x.io', balance: 5 };
-		expect(
-			db
-				.insert(users)
-				.values(insert)
-				.toSQL(),
-		).toEqual(plainDb.insert(plainUsers).values(insert).toSQL());
+		expect(db.insert(users).values({ email, balance: Option.some(5 as typeof Cents.Type) }).toSQL()).toEqual(
+			plainDb.insert(plainUsers).values({ email: 'a@x.io', balance: 5 }).toSQL(),
+		);
 		expect(
 			db
 				.update(users)
-				.set({ balance: 1 })
-				.where(eq(users.id, 1))
+				.set({ balance: Option.some(1 as typeof Cents.Type) })
+				.where(eq(users.id, 1 as typeof UserId.Type))
 				.toSQL(),
 		).toEqual(plainDb.update(plainUsers).set({ balance: 1 }).where(eq(plainUsers.id, 1)).toSQL());
-		expect(
-			db
-				.select()
-				.from(users)
-				.where(eq(users.email, 'a'))
-				.toSQL(),
-		).toEqual(plainDb.select().from(plainUsers).where(eq(plainUsers.email, 'a')).toSQL());
+		expect(db.select().from(users).where(eq(users.email, email)).toSQL()).toEqual(
+			plainDb.select().from(plainUsers).where(eq(plainUsers.email, 'a@x.io')).toSQL(),
+		);
 		expect(db.query.users.findMany({ where: { balance: { isNotNull: true } } }).toSQL()).toEqual(
 			plainDb.query.users.findMany({ where: { balance: { isNotNull: true } } }).toSQL(),
 		);
@@ -190,30 +188,37 @@ const UploaderSchema = Schema.Union([
 	),
 );
 
-const accounts = withDomainWrites(
-	mysqlTable('column_schema_accounts', {
-		id: serial().primaryKey().schema(UserId),
-		email: varchar({ length: 100 }).notNull().schema(CheckedEmail),
-		balance: int().schema(MoneySchema),
-		note: varchar({ length: 100 }),
-		address: embed({
-			city: varchar({ length: 100 }).notNull().schema(City),
-			zip: varchar({ length: 10 }).schema(Email),
-		}),
-		geo: embed({ lat: int().notNull(), lng: int().notNull() }).schema(GeoSchema),
-		uploader: taggedUnion('kind', varchar({ length: 16 }), {
-			staff: { staffId: int().notNull().schema(UserId) },
-			system: {},
-		}).schema(UploaderSchema),
+const accounts = mysqlTable('column_schema_accounts', {
+	id: serial().primaryKey().schema(UserId),
+	email: varchar({ length: 100 }).notNull().schema(CheckedEmail),
+	balance: int().schema(MoneySchema),
+	note: varchar({ length: 100 }).schema(Note),
+	address: embed({
+		city: varchar({ length: 100 }).notNull().schema(City),
+		zip: varchar({ length: 10 }).schema(Email),
 	}),
-);
+	geo: embed({ lat: int().notNull().schema(Latitude), lng: int().notNull().schema(Longitude) }).schema(GeoSchema),
+	uploader: taggedUnion('kind', varchar({ length: 16 }), {
+		staff: { staffId: int().notNull().schema(UserId) },
+		system: {},
+	}).schema(UploaderSchema),
+});
+
+// A JSON document that may be JSON `null`, in a NOT NULL column and in a nullable one.
+const Settings = Schema.NullOr(Schema.Struct({ theme: Schema.String }));
+const documents = mysqlTable('column_schema_documents', {
+	id: serial().primaryKey().schema(UserId),
+	settings: json().notNull().schema(Settings),
+	draft: json().schema(Settings),
+});
 
 const email = (value: string) => value as typeof CheckedEmail.Type;
 const city = (value: string) => value as typeof City.Type;
 const userId = (value: number) => value as typeof UserId.Type;
+const note = (value: string) => value as typeof Note.Type;
 
-describe('domain writes', () => {
-	const db = drizzle.mock({ relations: defineRelations({ accounts }) });
+describe('writes through Column Schemas', () => {
+	const db = drizzle.mock({ relations: defineRelations({ accounts, documents, plainUsers }) });
 
 	test('an insert encodes each value through its Column Schema', () => {
 		const query = db
@@ -256,9 +261,29 @@ describe('domain writes', () => {
 		expect(() => db.select().from(accounts).where(eq(accounts.email, email('nope'))).toSQL()).toThrow(/@/);
 	});
 
-	test('columns without a Column Schema write as before', () => {
-		expect(db.update(accounts).set({ note: null }).toSQL().params).toEqual([null]);
-		expect(db.update(accounts).set({ note: 'plain' }).toSQL().params).toEqual(['plain']);
+	test('a nullable column writes an Option: None as NULL, Some through its Column Schema', () => {
+		expect(db.update(accounts).set({ note: Option.none() }).toSQL().params).toEqual([null]);
+		expect(db.update(accounts).set({ note: Option.some(note('plain')) }).toSQL().params).toEqual(['plain']);
+	});
+
+	test("a NOT NULL column's null goes through its Column Schema, which may refuse it", () => {
+		expect(() => db.update(accounts).set({ email: null as never }).toSQL()).toThrow(/Expected string/);
+	});
+
+	test('a JSON column whose Column Schema admits JSON null writes JSON null', () => {
+		expect(db.update(documents).set({ settings: null }).toSQL().params).toEqual(['null']);
+		expect(db.update(documents).set({ draft: Option.some(null) }).toSQL().params).toEqual(['null']);
+		expect(db.update(documents).set({ draft: Option.none() }).toSQL().params).toEqual([null]);
+		expect(db.update(documents).set({ settings: { theme: 'dark' } }).toSQL().params).toEqual(['{"theme":"dark"}']);
+		expect(
+			db.insert(documents).values({ settings: null, draft: Option.some(null) }).toSQL().params,
+		).toEqual(['null', 'null']);
+	});
+
+	test('a table without any Column Schema writes as Drizzle does', () => {
+		expect(db.update(plainUsers).set({ note: null }).toSQL().params).toEqual([null]);
+		expect(db.update(plainUsers).set({ note: 'plain', balance: 5 }).toSQL().params).toEqual([5, 'plain']);
+		expect(db.select().from(plainUsers).where(eq(plainUsers.id, 1)).toSQL().params).toEqual([1]);
 	});
 });
 
@@ -293,16 +318,16 @@ describe('domain writes to a group whose columns have Column Schemas of their ow
 			}),
 		),
 	);
-	const wallets = withDomainWrites(
-		mysqlTable('column_schema_wallets', {
-			id: serial().primaryKey(),
-			wallet: embed({ balance: int().notNull().schema(MoneySchema), ownerId: int().notNull() }).schema(WalletSchema),
-			payer: taggedUnion('kind', varchar({ length: 16 }), {
-				staff: { salary: int().notNull().schema(MoneySchema) },
-				system: {},
-			}).schema(PayerSchema),
-		}),
-	);
+	const wallets = mysqlTable('column_schema_wallets', {
+		id: serial().primaryKey().schema(UserId),
+		wallet: embed({ balance: int().notNull().schema(MoneySchema), ownerId: int().notNull().schema(UserId) }).schema(
+			WalletSchema,
+		),
+		payer: taggedUnion('kind', varchar({ length: 16 }), {
+			staff: { salary: int().notNull().schema(MoneySchema) },
+			system: {},
+		}).schema(PayerSchema),
+	});
 	const db = drizzle.mock({ relations: defineRelations({ wallets }) });
 
 	test('an insert encodes a group once, not again through its columns', () => {
@@ -328,7 +353,7 @@ describe('domain writes to a group whose columns have Column Schemas of their ow
 
 describe.skipIf(!connectionString)('column schemas against MySQL', () => {
 	let pool: Pool;
-	const relations = defineRelations({ users, accounts, places });
+	const relations = defineRelations({ users, accounts, places, documents });
 	const connect = (client: Pool) => drizzle({ client, relations });
 	let db: ReturnType<typeof connect>;
 
@@ -338,6 +363,10 @@ describe.skipIf(!connectionString)('column schemas against MySQL', () => {
 		await db.execute(sql`drop table if exists column_schema_users`);
 		await db.execute(sql`drop table if exists column_schema_accounts`);
 		await db.execute(sql`drop table if exists column_schema_places`);
+		await db.execute(sql`drop table if exists column_schema_documents`);
+		await db.execute(sql`
+			create table column_schema_documents (id serial primary key, settings json not null, draft json)
+		`);
 		await db.execute(sql`
 			create table column_schema_accounts (
 				id serial primary key,
@@ -377,6 +406,7 @@ describe.skipIf(!connectionString)('column schemas against MySQL', () => {
 		await db.execute(sql`drop table if exists column_schema_users`);
 		await db.execute(sql`drop table if exists column_schema_accounts`);
 		await db.execute(sql`drop table if exists column_schema_places`);
+		await db.execute(sql`drop table if exists column_schema_documents`);
 		await pool.end();
 	});
 
@@ -384,10 +414,14 @@ describe.skipIf(!connectionString)('column schemas against MySQL', () => {
 		await db.execute(sql`truncate table column_schema_users`);
 		await db.execute(sql`truncate table column_schema_accounts`);
 		await db.execute(sql`truncate table column_schema_places`);
+		await db.execute(sql`truncate table column_schema_documents`);
 	});
 
 	test('reads come back as the driver reads them, without decoding', async () => {
-		await db.insert(users).values([{ email: 'a@x.io', balance: 5 }, { email: 'b@x.io' }]);
+		await db.insert(users).values([
+			{ email: 'a@x.io' as typeof Email.Type, balance: Option.some(5 as typeof Cents.Type) },
+			{ email: 'b@x.io' as typeof Email.Type },
+		]);
 
 		expect(await db.select().from(users).orderBy(asc(users.id))).toEqual([
 			{ id: 1, email: 'a@x.io', balance: 5, note: null },
@@ -400,10 +434,9 @@ describe.skipIf(!connectionString)('column schemas against MySQL', () => {
 	});
 
 	test('groups with Column Schemas read as the driver reads their columns', async () => {
-		await db.insert(places).values({
-			address: { city: 'Rome', geo: { lat: 1 } },
-			uploader: { kind: 'staff', staffId: 3 },
-		});
+		await db.execute(
+			sql`insert into column_schema_places (address_city, address_geo_lat, uploader_kind, \`uploader_staffId\`) values ('Rome', 1, 'staff', 3)`,
+		);
 
 		expect(await db.select().from(places)).toEqual([
 			{
@@ -418,7 +451,25 @@ describe.skipIf(!connectionString)('column schemas against MySQL', () => {
 		]);
 	});
 
-	test('a table with domain writes writes domain values, and reads them back as the driver reads them', async () => {
+	test('a JSON column whose Column Schema admits JSON null stores JSON null, not NULL', async () => {
+		await db.insert(documents).values([
+			{ settings: null, draft: Option.some(null) },
+			{ settings: { theme: 'dark' }, draft: Option.none() },
+		]);
+
+		expect(
+			await db.execute<{ settings: string; draft: string | null }>(
+				sql`select json_type(settings) as settings, json_type(draft) as draft from column_schema_documents order by id`,
+				'objects',
+			),
+		).toEqual([{ settings: 'NULL', draft: 'NULL' }, { settings: 'OBJECT', draft: null }]);
+		expect(await db.select({ settings: documents.settings }).from(documents).orderBy(asc(documents.id))).toEqual([
+			{ settings: null },
+			{ settings: { theme: 'dark' } },
+		]);
+	});
+
+	test('a table with Column Schemas writes domain values, and reads them back as the driver reads them', async () => {
 		await db.insert(accounts).values([
 			{
 				email: email('a@x.io'),

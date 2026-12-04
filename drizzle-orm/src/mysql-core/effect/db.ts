@@ -1,5 +1,6 @@
 import type * as Effect from 'effect/Effect';
 import type { SqlError } from 'effect/sql/SqlError';
+import type { ColumnSchemasComplete } from '~/column-schema.ts';
 import type { QueryEffectHKTBase } from '~/effect-core/query-effect.ts';
 import type { InsertColumnListArg, InsertColumnListKey, ResolvedInsertColumnList } from '~/embed.ts';
 import { entityKind } from '~/entity.ts';
@@ -176,7 +177,7 @@ export interface MySqlEffectDatabase<
 	 * ```
 	 */
 	update<TTable extends MySqlTable>(
-		table: TTable,
+		table: TTable & ColumnSchemasComplete,
 	): MySqlUpdateBuilder<TTable, TQueryResult, MySqlEffectUpdateHKT<TEffectHKT>>;
 
 	/**
@@ -206,7 +207,7 @@ export interface MySqlEffectDatabase<
 		TColumnList extends InsertColumnListKey<InferInsertColumns<TTable>>[] = [],
 		TRequiredKeys extends string = RequiredInsertKeys<TTable>,
 	>(
-		table: TTable,
+		table: TTable & ColumnSchemasComplete,
 		...columns: InsertColumnListArg<InferInsertColumns<TTable>, TColumnList, TRequiredKeys>
 	): MySqlInsertBuilder<
 		TTable,
@@ -235,7 +236,7 @@ export interface MySqlEffectDatabase<
 	 * ```
 	 */
 	delete<TTable extends MySqlTable>(
-		table: TTable,
+		table: TTable & ColumnSchemasComplete,
 	): MySqlEffectDeleteBase<TTable, TQueryResult, false, never, TEffectHKT>;
 
 	/**

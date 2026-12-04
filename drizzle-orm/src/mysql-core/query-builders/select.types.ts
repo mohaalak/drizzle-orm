@@ -1,4 +1,5 @@
-import type { NestEmbedded } from '~/embed.ts';
+import type { ReadableSource } from '~/column-schema.ts';
+import type { WithGroupColumnSchemasMarker } from '~/embed.ts';
 import type { MySqlColumn } from '~/mysql-core/columns/index.ts';
 import type { MySqlRuntimeHKT } from '~/mysql-core/session.ts';
 import type { MySqlTable, MySqlTableWithColumns } from '~/mysql-core/table.ts';
@@ -13,6 +14,7 @@ import type {
 	AppendToResult,
 	BuildSubquerySelection,
 	GetSelectTableName,
+	GetSelectTableSelection,
 	JoinNullability,
 	JoinType,
 	MapColumnsToTableAlias,
@@ -42,13 +44,29 @@ export interface MySqlSelectJoinConfig {
 	ignoreIndex?: string[];
 }
 
+/**
+ * An alias of a table keeps what its table's Column Schemas made of it: its groups' Column Schemas, and that
+ * it cannot be read or written while a column of it needs a Column Schema and has none.
+ */
+type WithAliasedColumnSchemas<TTable extends Table, TAliased> =
+	& TAliased
+	& (TTable['_'] extends { readonly groupColumnSchemas: infer TGroupSchemas }
+		? TGroupSchemas & WithGroupColumnSchemasMarker<TGroupSchemas>
+		: {})
+	& (TTable['_'] extends { readonly columnsWithoutSchema: infer TError }
+		? { readonly _: { readonly columnsWithoutSchema: TError } }
+		: {});
+
 export type BuildAliasTable<TTable extends MySqlTable | View, TAlias extends string> = TTable extends Table
-	? MySqlTableWithColumns<
-		UpdateTableConfig<TTable['_'], {
-			name: TAlias;
-			columns: MapColumnsToTableAlias<TTable['_']['columns'], TAlias, 'mysql'>;
-			isAlias: true;
-		}>
+	? WithAliasedColumnSchemas<
+		TTable,
+		MySqlTableWithColumns<
+			UpdateTableConfig<TTable['_'], {
+				name: TAlias;
+				columns: MapColumnsToTableAlias<TTable['_']['columns'], TAlias, 'mysql'>;
+				isAlias: true;
+			}>
+		>
 	>
 	: TTable extends View ? MySqlViewWithSelection<
 			UpdateViewConfig<TTable['_'], {
@@ -105,7 +123,7 @@ export type MySqlJoin<
 				T['_']['tableName'],
 				T['_']['selection'],
 				TJoinedName,
-				TJoinedTable extends MySqlTable ? NestEmbedded<TJoinedTable['_']['columns']>
+				TJoinedTable extends MySqlTable ? GetSelectTableSelection<TJoinedTable>
 					: TJoinedTable extends Subquery | View ? TJoinedTable['_']['selectedFields']
 					: never,
 				T['_']['selectMode']
@@ -129,7 +147,7 @@ export type MySqlJoinFn<
 	TJoinedTable extends (TIsLateral extends true ? Subquery | SQL : MySqlTable | Subquery | MySqlViewBase | SQL),
 	TJoinedName extends GetSelectTableName<TJoinedTable> = GetSelectTableName<TJoinedTable>,
 >(
-	table: TJoinedTable,
+	table: TJoinedTable & ReadableSource<TJoinedTable>,
 	on: ((aliases: T['_']['selection']) => SQL | undefined) | SQL | undefined,
 	onIndex?:
 		| (TJoinedTable extends MySqlTable ? IndexConfig
@@ -145,7 +163,7 @@ export type MySqlCrossJoinFn<
 	TJoinedTable extends (TIsLateral extends true ? Subquery | SQL : MySqlTable | Subquery | MySqlViewBase | SQL),
 	TJoinedName extends GetSelectTableName<TJoinedTable> = GetSelectTableName<TJoinedTable>,
 >(
-	table: TJoinedTable,
+	table: TJoinedTable & ReadableSource<TJoinedTable>,
 	onIndex?:
 		| (TJoinedTable extends MySqlTable ? IndexConfig
 			: 'Index hint configuration is allowed only for MySqlTable and not for subqueries or views')

@@ -66,7 +66,7 @@ export class SingleStoreDatabase<
 		};
 		this.query = {} as typeof this['query'];
 		for (const [tableName, relation] of Object.entries(relations)) {
-			(this.query as SingleStoreDatabase<
+			(this.query as unknown as SingleStoreDatabase<
 				TQueryResult,
 				TPreparedQueryHKT,
 				AnyRelations

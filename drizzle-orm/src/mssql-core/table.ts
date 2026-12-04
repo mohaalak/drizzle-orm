@@ -1,4 +1,5 @@
 import { type Casing, getCasingFn } from '~/casing.ts';
+import { encodeWritesThroughColumnSchemas } from '~/column-schema-writes.ts';
 import { flattenEmbedBuilders, type NestEmbedded, nestEmbeddedColumns } from '~/embed.ts';
 import { entityKind } from '~/entity.ts';
 import {
@@ -121,6 +122,7 @@ export function mssqlTableWithSchema<
 
 	table[Table.Symbol.Columns] = builtColumns;
 	if (shape !== builtColumns) table[Table.Symbol.Shape] = shape;
+	encodeWritesThroughColumnSchemas(table);
 	table[Table.Symbol.ExtraConfigColumns] = shape;
 
 	if (extraConfig) {

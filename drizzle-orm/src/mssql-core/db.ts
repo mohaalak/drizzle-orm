@@ -63,7 +63,7 @@ export class MsSqlDatabase<
 
 		this.query = {} as typeof this['query'];
 		for (const [tableName, relation] of Object.entries(relations)) {
-			(this.query as MsSqlDatabase<TQueryResult, TPreparedQueryHKT, AnyRelations>['query'])[tableName] =
+			(this.query as unknown as MsSqlDatabase<TQueryResult, TPreparedQueryHKT, AnyRelations>['query'])[tableName] =
 				new RelationalQueryBuilder(
 					relations,
 					relations[relation.name]!.table as MsSqlTable,

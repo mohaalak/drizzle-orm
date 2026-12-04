@@ -1,3 +1,4 @@
+import type { ReadableSource } from '~/column-schema.ts';
 import { getTableShape } from '~/embed.ts';
 import { entityKind, is } from '~/entity.ts';
 import type { MySqlColumn } from '~/mysql-core/columns/index.ts';
@@ -111,7 +112,7 @@ export class MySqlSelectBuilder<
 	}
 
 	from<TFrom extends MySqlTable | Subquery | MySqlViewBase | SQL>(
-		source: TFrom,
+		source: TFrom & ReadableSource<TFrom>,
 		onIndex?: TFrom extends MySqlTable ? IndexConfig
 			: 'Index hint configuration is allowed only for MySqlTable and not for subqueries or views',
 	): MySqlSelectKind<

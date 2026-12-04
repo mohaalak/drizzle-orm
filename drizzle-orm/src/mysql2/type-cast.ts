@@ -12,7 +12,11 @@ const safeIntegerOrText = (value: string | null) => {
 	return Number.isSafeInteger(number) ? number : value;
 };
 
-const parseJsonField = (value: string | null) => value === null ? null : JSON.parse(value);
+/**
+ * `JSON` text read as UTF-8 bytes. Not `field.string('utf8')`: mysql2 warns whenever the encoding asked for is the
+ * field's own, and a relation's `json_object(...)` comes in the connection's charset rather than as BINARY
+ */
+const parseJsonField = (value: Buffer | null) => value === null ? null : JSON.parse(value.toString('utf8'));
 
 /** Field types returned as text for codecs to decode: their default decoding depends on client options and loses data */
 const rawTextFieldTypes: ReadonlySet<string> = new Set([
@@ -51,7 +55,7 @@ export const makeMySql2RawTextTypeCast = (client?: unknown): TypeCastFunction =>
 			: field.type === 'LONGLONG'
 			? safeIntegerOrText(field.string())
 			: field.type === 'JSON'
-			? parseJsonField(field.string('utf8'))
+			? parseJsonField(field.buffer())
 			: own
 			? own(field, next)
 			: next();
