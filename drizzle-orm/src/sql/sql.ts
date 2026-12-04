@@ -431,7 +431,7 @@ export class SQL<T = unknown> implements SQLWrapper<T> {
 		params: unknown[],
 	): void {
 		let mappedValue: any = value;
-		if (value !== null) {
+		if (value !== null || encoder.mapToDriverValue.encodesNull) {
 			if (!encoder.mapToDriverValue.isNoop) mappedValue = encoder.mapToDriverValue(value);
 
 			if (chunkKindOf(mappedValue) === chunkKinds.sql) {
@@ -677,6 +677,8 @@ export interface DriverValueEncoderFn<TData, TDriverParam> {
 	(value: TData): TDriverParam;
 	/** @internal */
 	isNoop?: true | undefined;
+	/** @internal Maps `null` too, rather than writing it as NULL: a NOT NULL column with a Column Schema. */
+	encodesNull?: true | undefined;
 }
 
 export interface DriverValueEncoder<TData, TDriverParam> {
@@ -1078,7 +1080,7 @@ export function fillPlaceholders(params: unknown[], values: Record<string, unkno
 			}
 
 			const value = values[name];
-			if (value === null) {
+			if (value === null && !p.encoder.mapToDriverValue.encodesNull) {
 				filled[i] = value;
 				continue;
 			}

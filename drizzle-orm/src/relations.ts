@@ -1,8 +1,32 @@
-import { IsAlias, OriginalName, Qualifier, Table, TableColumns, TableSchema } from '~/table.ts';
+import {
+	type InferModelFromColumns,
+	IsAlias,
+	OriginalName,
+	Qualifier,
+	Table,
+	TableColumns,
+	TableSchema,
+} from '~/table.ts';
 import { View, type ViewConfig } from '~/view.ts';
 import { aliasedTable } from './alias.ts';
 import type { CodecsCollection, NormalizeArrayCodec, NormalizeCodec } from './codecs.ts';
-import type { AnyColumn, Column } from './column.ts';
+import type { ColumnSchemasComplete } from './column-schema.ts';
+import type { AnyColumn, Column, Columns, GetColumnData } from './column.ts';
+import {
+	type EmbeddedGroupKeys,
+	type EmbeddedGroupOf,
+	EmbeddedKeySeparator,
+	type FlattenEmbeddedColumnsConfig,
+	flattenEmbeddedColumnsConfig,
+	type HasEmbeddedUnions,
+	type HasNotNullFilter,
+	isEmbeddedGroupKey,
+	type NarrowRowByFilter,
+	type NestEmbedded,
+	type NestModel,
+	prefixEmbeddedGroupFilter,
+	type WithGroupColumnSchemas,
+} from './embed.ts';
 import { entityKind, is } from './entity.ts';
 import { DrizzleError } from './errors.ts';
 import type { SelectResultFields } from './query-builders/select.types.ts';
@@ -123,6 +147,12 @@ export function processRelations(tablesConfig: TablesRelationalConfig, tables: S
 			if (Object.prototype.hasOwnProperty.call(tableConfig.table[TableColumns], relationFieldName)) {
 				throw new Error(
 					`${relationPrintName}: relation name collides with column "${relationFieldName}" of table "${tableConfig.name}"`,
+				);
+			}
+
+			if (isEmbeddedGroupKey(tableConfig.table[TableColumns], relationFieldName)) {
+				throw new Error(
+					`${relationPrintName}: relation name collides with embed() group "${relationFieldName}" of table "${tableConfig.name}"`,
 				);
 			}
 
@@ -556,9 +586,17 @@ export interface SQLOperator {
 	sql: Operators['sql'];
 }
 
-export type DBQueryConfigColumns<TColumns extends FieldSelection> = {
-	[K in keyof TColumns]?: boolean | undefined;
-};
+export type DBQueryConfigColumns<TColumns extends Record<string, unknown>> =
+	& {
+		[K in keyof TColumns]?: boolean | undefined;
+	}
+	// `embed()` groups: selected whole (`address: true`) or by their columns (`address: { city: true }`)
+	& {
+		[Head in EmbeddedGroupKeys<TColumns>]?:
+			| boolean
+			| DBQueryConfigColumns<EmbeddedGroupOf<TColumns, Head>>
+			| undefined;
+	};
 
 export type DBQueryConfigExtras<TTable extends SchemaEntry> = Record<
 	string,
@@ -574,9 +612,13 @@ export type DBQueryConfigOrderByCallback<TTable extends SchemaEntry> = (
 	operators: OrderByOperators,
 ) => ValueOrArray<AnyColumn | SQL> | undefined;
 
-export type DBQueryConfigOrderByObject<TColumns extends FieldSelection> = {
-	[K in keyof TColumns]?: 'asc' | 'desc' | undefined;
-};
+export type DBQueryConfigOrderByObject<TColumns extends Record<string, unknown>> =
+	& {
+		[K in keyof TColumns]?: 'asc' | 'desc' | undefined;
+	}
+	& {
+		[Head in EmbeddedGroupKeys<TColumns>]?: DBQueryConfigOrderByObject<EmbeddedGroupOf<TColumns, Head>> | undefined;
+	};
 
 export type DBQueryConfigOrderBy<TTable extends SchemaEntry, TColumns extends FieldSelection> =
 	| DBQueryConfigOrderByCallback<TTable>
@@ -596,11 +638,18 @@ export type RelationsCountOrderDirection = `${RelationsOrderDirection}(count)`;
 export type RelationsOrderColumns<
 	TColumns extends Record<string, unknown>,
 	TAggregated extends boolean = false,
-> = {
-	[K in keyof TColumns]?:
-		| (TAggregated extends true ? RelationsAggregatedOrderDirection : RelationsOrderDirection)
-		| undefined;
-};
+> =
+	& {
+		[K in keyof TColumns]?:
+			| (TAggregated extends true ? RelationsAggregatedOrderDirection : RelationsOrderDirection)
+			| undefined;
+	}
+	// `embed()` groups order by their columns: `address: { city: 'asc' }`
+	& {
+		[Head in EmbeddedGroupKeys<TColumns>]?:
+			| RelationsOrderColumns<EmbeddedGroupOf<TColumns, Head>, TAggregated>
+			| undefined;
+	};
 
 export type RelationsOrderRelations<
 	TTable extends TableRelationalConfig,
@@ -830,6 +879,39 @@ export type InferRelationalQueryTableResult<
 	]: TRawSelection[K];
 };
 
+/**
+ * The row a relational query's `columns` config selects. For a table with `embed()` groups, the config
+ * is flattened to the table's dotted keys and the picked row nested again, so that groups and their
+ * columns are picked the way the query builder picks them.
+ */
+export type InferRelationalQueryColumnsResult<
+	TEntry extends SchemaEntry,
+	TModel extends Record<string, unknown>,
+	TColumnsConfig extends Record<string, unknown>,
+> = TEntry extends Table<any>
+	? [EmbeddedGroupKeys<TEntry['_']['columns']>] extends [never]
+		? InferRelationalQueryTableResult<TModel, TColumnsConfig>
+	: HasEmbeddedUnions<TEntry['_']['columns']> extends true ? NestModel<
+			Assume<
+				Pick<
+					TEntry['_']['columns'],
+					keyof InferRelationalQueryTableResult<
+						InferModelFromColumns<TEntry['_']['columns'], 'select'>,
+						FlattenEmbeddedColumnsConfig<TEntry['_']['columns'], TColumnsConfig>
+					>
+				>,
+				Columns
+			>,
+			'select'
+		>
+	: NestEmbedded<
+		InferRelationalQueryTableResult<
+			InferModelFromColumns<TEntry['_']['columns'], 'select'>,
+			FlattenEmbeddedColumnsConfig<TEntry['_']['columns'], TColumnsConfig>
+		>
+	>
+	: InferRelationalQueryTableResult<TModel, TColumnsConfig>;
+
 export type InferSchemaEntrySelectModel<TEntry extends SchemaEntry> = TEntry extends Subquery<string, any>
 	? SelectResultFields<TEntry['_']['selectedFields']>
 	: Assume<
@@ -837,17 +919,45 @@ export type InferSchemaEntrySelectModel<TEntry extends SchemaEntry> = TEntry ext
 		{ $inferSelect: Record<string, unknown> }
 	>['$inferSelect'];
 
+/**
+ * A row narrowed by the query's `where`: a `taggedUnion()` filtered on its tag comes back as the
+ * variants the filter admits, and a column filtered with `{ isNotNull: true }` as not null.
+ */
+type NarrowRowByWhere<TEntry extends SchemaEntry, TRow, TWhere> = TWhere extends Record<string, unknown>
+	? TEntry extends Table<any>
+		? [HasEmbeddedUnions<TEntry['_']['columns']> | HasNotNullFilter<TWhere>] extends [false] ? TRow
+		: NarrowRowByFilter<TRow, TEntry['_']['columns'], TWhere>
+	: TRow
+	: TRow;
+
+/**
+ * A relational row before the Column Schemas of its groups apply, so its `where` narrows the groups'
+ * columns. For a table whose groups carry none, its row.
+ */
+type InferSchemaEntryRowModel<TEntry extends SchemaEntry> = TEntry extends Table<any>
+	? TEntry['_'] extends { readonly groupColumnSchemas: unknown } ? NestModel<TEntry['_']['columns'], 'select'>
+	: InferSchemaEntrySelectModel<TEntry>
+	: InferSchemaEntrySelectModel<TEntry>;
+
 export type BuildQueryResult<
 	TSchema extends TablesRelationalConfig,
 	TTableConfig extends TableRelationalConfig,
 	TFullSelection extends true | Record<string, unknown>,
-	TModel extends Record<string, unknown> = InferSchemaEntrySelectModel<TTableConfig['table']>,
-> = TFullSelection extends true | Record<string, never> ? TModel
+	TModel extends Record<string, unknown> = InferSchemaEntryRowModel<TTableConfig['table']>,
+> = TFullSelection extends true | Record<string, never> ? WithGroupColumnSchemas<TTableConfig['table'], TModel>
 	: TFullSelection extends Record<string, unknown> ? Simplify<
-			& (InferRelationalQueryTableResult<
-				TModel,
-				TFullSelection['columns'] extends Record<string, unknown> ? TFullSelection['columns'] : 'Full'
-			>)
+			// A group with a Column Schema selected whole reads as its domain value, once its `where` has narrowed it.
+			& WithGroupColumnSchemas<
+				TTableConfig['table'],
+				NarrowRowByWhere<
+					TTableConfig['table'],
+					TFullSelection['columns'] extends Record<string, unknown>
+						? InferRelationalQueryColumnsResult<TTableConfig['table'], TModel, TFullSelection['columns']>
+						: TModel,
+					TFullSelection['where']
+				>,
+				TFullSelection['columns'] extends Record<string, unknown> ? TFullSelection['columns'] : true
+			>
 			& (TFullSelection['extras'] extends Record<string, SQLWrapper | ((...args: any[]) => SQLWrapper)> ? {
 					[
 						K in NonUndefinedKeysOnly<
@@ -1623,14 +1733,25 @@ export interface RelationsFilterCommons<
 		| EmptyFilter;
 }
 
+/**
+ * The value a filter compares a column with: the column's data, or its Column Schema's domain value. A
+ * column that needs a Column Schema and has none takes none.
+ */
+type ColumnFilterData<TColumn> = TColumn extends Column ? GetColumnData<TColumn, 'raw'>
+	: TColumn extends { _: { data: infer Data } } ? Data
+	: unknown;
+
 export type RelationsFilterColumns<
 	TColumns extends Record<string, unknown>,
-> = {
-	[K in keyof TColumns]?:
-		| (TColumns[K] extends { _: { data: infer Data } } ? RelationsFieldFilter<Data>
-			: RelationsFieldFilter<unknown>)
-		| EmptyFilter;
-};
+> =
+	& {
+		[K in keyof TColumns]?:
+			| RelationsFieldFilter<ColumnFilterData<TColumns[K]>>
+			| EmptyFilter;
+	}
+	& {
+		[Head in EmbeddedGroupKeys<TColumns>]?: EmbeddedGroupFilter<EmbeddedGroupOf<TColumns, Head>> | EmptyFilter;
+	};
 
 export type RelationsFilterRelations<
 	TTable extends TableRelationalConfig,
@@ -1671,12 +1792,24 @@ export interface TableFilterCommons<
 
 export type TableFilterColumns<
 	TColumns extends Record<string, unknown>,
-> = {
-	[K in keyof TColumns]?:
-		| (TColumns[K] extends { _: { data: infer Data } } ? RelationsFieldFilter<Data>
-			: RelationsFieldFilter<unknown>)
-		| EmptyFilter;
-};
+> =
+	& {
+		[K in keyof TColumns]?:
+			| RelationsFieldFilter<ColumnFilterData<TColumns[K]>>
+			| EmptyFilter;
+	}
+	& {
+		[Head in EmbeddedGroupKeys<TColumns>]?: EmbeddedGroupFilter<EmbeddedGroupOf<TColumns, Head>> | EmptyFilter;
+	};
+
+/** The filter of an `embed()` group: its columns, nested groups, and `AND` / `OR` / `NOT` over them. */
+export type EmbeddedGroupFilter<TColumns extends Record<string, unknown>> =
+	& TableFilterColumns<TColumns>
+	& {
+		OR?: EmbeddedGroupFilter<TColumns>[] | undefined;
+		AND?: EmbeddedGroupFilter<TColumns>[] | undefined;
+		NOT?: EmbeddedGroupFilter<TColumns> | undefined;
+	};
 
 export type TableFilter<
 	TTable extends SchemaEntry = SchemaEntry,
@@ -1802,6 +1935,14 @@ export type RelationsBuilderConfig<TTables extends Schema> = {
 
 export type AnyRelationsBuilderConfig = Record<string, RelationsBuilderConfigValue>;
 
+/**
+ * What a relational schema must satisfy: a relational query reads its tables, so none of them may have a
+ * column without a Column Schema it needs.
+ */
+export type ReadableSchema<TSchema> = {
+	[K in keyof TSchema]: TSchema[K] extends Table<any> ? ColumnSchemasComplete : unknown;
+};
+
 export type ExtractTablesFromSchema<TSchema extends Record<string, unknown>> = {
 	[K in keyof TSchema as TSchema[K] extends SchemaEntry ? K extends string ? K : never : never]: Assume<
 		TSchema[K],
@@ -1849,7 +1990,7 @@ export function defineRelations<
 	TSchema extends Record<string, unknown>,
 	TTables extends Schema = ExtractTablesFromSchema<TSchema>,
 >(
-	schema: TSchema,
+	schema: TSchema & ReadableSchema<TSchema>,
 ): ExtractTablesWithRelations<{}, TTables>;
 /** Builds relational config for every table in schema */
 export function defineRelations<
@@ -1857,7 +1998,7 @@ export function defineRelations<
 	TConfig extends RelationsBuilderConfig<TTables>,
 	TTables extends Schema = ExtractTablesFromSchema<TSchema>,
 >(
-	schema: TSchema,
+	schema: TSchema & ReadableSchema<TSchema>,
 	relations: (helpers: RelationsBuilder<TTables>) => TConfig,
 ): ExtractTablesWithRelations<TConfig, TTables>;
 export function defineRelations(
@@ -1879,7 +2020,7 @@ export function defineRelationsPart<
 	TSchema extends Record<string, unknown>,
 	TTables extends Schema = ExtractTablesFromSchema<TSchema>,
 >(
-	schema: TSchema,
+	schema: TSchema & ReadableSchema<TSchema>,
 ): ExtractTablesWithRelationsParts<IncludeEveryTable<TTables>, TTables>;
 /** Builds relational config only for tables present in relational config */
 export function defineRelationsPart<
@@ -1887,7 +2028,7 @@ export function defineRelationsPart<
 	TConfig extends RelationsBuilderConfig<TTables>,
 	TTables extends Schema = ExtractTablesFromSchema<TSchema>,
 >(
-	schema: TSchema,
+	schema: TSchema & ReadableSchema<TSchema>,
 	relations: (helpers: RelationsBuilder<TTables>) => TConfig,
 ): ExtractTablesWithRelationsParts<TConfig, TTables>;
 export function defineRelationsPart(
@@ -2221,6 +2362,25 @@ export function relationsFilterToSQL(
 					continue;
 				}
 
+				// An `embed()` group's filter names its columns: `{ address: { city: 'Berlin' } }`
+				if (isEmbeddedGroupKey(table[TableColumns], target)) {
+					if (typeof value !== 'object' || value === null) {
+						throw new DrizzleError({
+							message: `Invalid filter for embed() group "${target}": expected an object of its fields, got "${value}"`,
+						});
+					}
+					conditions.open();
+					buildNested(
+						prefixEmbeddedGroupFilter(
+							value as Record<string, unknown>,
+							target + EmbeddedKeySeparator,
+						) as AnyRelationsFilter,
+					);
+					conditions.close();
+
+					continue;
+				}
+
 				const relation = Object.prototype.hasOwnProperty.call(tableRelations, target)
 					? tableRelations[target]
 					: undefined;
@@ -2400,6 +2560,31 @@ export function relationsOrderEntriesToSQL(
 			collectTo.push(
 				commonStringChunks[')'],
 				direction === 'asc' ? commonStringChunks[' asc'] : commonStringChunks[' desc'],
+			);
+
+			continue;
+		}
+
+		// An `embed()` group orders by its columns: `{ address: { city: 'asc' } }`
+		if (isEmbeddedGroupKey(table[TableColumns], target)) {
+			if (typeof value !== 'object') {
+				throw new DrizzleError({
+					message:
+						`Invalid order "${path}": expected an object with fields of the embed() group to order by, got "${value}"`,
+				});
+			}
+			const groupOrders: Record<string, unknown> = {};
+			for (const [key, order] of Object.entries(value)) groupOrders[target + EmbeddedKeySeparator + key] = order;
+			relationsOrderEntriesToSQL(
+				table,
+				groupOrders as AnyRelationsOrder,
+				tableRelations,
+				tablesRelations,
+				withSubqueries,
+				singleRowLimit,
+				source,
+				collectTo,
+				start,
 			);
 
 			continue;
@@ -2882,6 +3067,9 @@ export function buildRqbColumns(
 
 		return true;
 	}
+
+	// `embed()` groups may be selected whole or by their columns: `{ address: { city: true } }`
+	columnsConfig = flattenEmbeddedColumnsConfig(columns, columnsConfig);
 
 	let colSelectionMode: boolean | undefined;
 	for (const k of Object.keys(columnsConfig)) {

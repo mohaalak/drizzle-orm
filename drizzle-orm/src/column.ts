@@ -5,10 +5,11 @@ import type {
 	GeneratedIdentityConfig,
 } from './column-builder.ts';
 import { OriginalColumn } from './column-common.ts';
+import type { ColumnSchemaLike, ColumnSchemaValue, ColumnWithoutSchemaError } from './column-schema.ts';
 import { entityKind, is } from './entity.ts';
 import type { DriverValueDecoderFn, DriverValueEncoderFn, DriverValueMapper, SQL, SQLWrapper } from './sql/sql.ts';
 import type { Table } from './table.ts';
-import type { Update } from './utils.ts';
+import type { DrizzleTypeError, Update } from './utils.ts';
 
 export type Columns = Record<string, Column<any>>;
 
@@ -151,11 +152,31 @@ export type AnyColumn<TPartial extends Partial<ColumnBaseConfig<ColumnType>> = {
 
 export type GetColumnData<TColumn extends Column, TInferMode extends 'query' | 'raw' = 'query'> =
 	// dprint-ignore
-	TInferMode extends 'raw' // Raw mode
-		? TColumn['_']['data'] // Just return the underlying type
-		: TColumn['_']['notNull'] extends true // Query mode
-		? TColumn['_']['data'] // Query mode, not null
-		: TColumn['_']['data'] | null; // Query mode, nullable
+	TInferMode extends 'raw' // Raw mode, as a `where` value takes it
+		? TColumn['_'] extends { columnSchema: infer TSchema extends ColumnSchemaLike }
+			? TSchema['Type'] // A column with a Column Schema takes its domain value
+			: TColumn['_'] extends { withoutColumnSchema: infer TKey extends string }
+			? DrizzleTypeError<ColumnWithoutSchemaError<TKey, TColumn['_']['tableName']>> // It needs one and has none
+			: TColumn['_']['data'] // Just return the underlying type
+		: GetColumnValue<TColumn>; // Query mode
+
+/**
+ * The value a column reads as and a write takes: the driver's value, or `null` when the column is
+ * nullable. A column with a Column Schema reads and writes its domain value instead, and an `Option` of
+ * it when nullable.
+ *
+ * @param TNotNull whether the column is `NOT NULL`, when it differs from the column's own, as in a union variant
+ */
+export type GetColumnValue<TColumn extends Column, TNotNull = TColumn['_']['notNull']> = TColumn['_'] extends
+	{ columnSchema: infer TSchema extends ColumnSchemaLike } ? ColumnSchemaValue<TSchema, TNotNull>
+	: TNotNull extends true ? TColumn['_']['data']
+	: TColumn['_']['data'] | null;
+
+/** The value a write takes for a column: {@link GetColumnValue}. */
+export type GetColumnWriteData<TColumn extends Column, TNotNull = TColumn['_']['notNull']> = GetColumnValue<
+	TColumn,
+	TNotNull
+>;
 
 export type InferColumnsDataTypes<TColumns extends Record<string, Column>> = {
 	[Key in keyof TColumns]: GetColumnData<TColumns[Key], 'query'>;
